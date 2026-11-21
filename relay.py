@@ -15,6 +15,13 @@ FRAME_BYTES = 1920  # 40 ms of mono PCM16 at 24 kHz
 SILENCE = bytes(FRAME_BYTES)
 
 
+def voice_gain(config):
+    # Preserve the two measured calibrations by voice, not by studio slot.
+    # Unmeasured voices use unity gain and the shared listener compressor.
+    voice = config.get('audio', {}).get('output', {}).get('voice')
+    return {'gleam': 0.9, 'vesper': 1.4}.get(voice, 1.0) if isinstance(voice, str) else 1.0
+
+
 def queued_speech(pcm):
     """Silence frames must not hold the floor; queued speech must finish."""
     for offset in range(0, len(pcm), FRAME_BYTES):
@@ -36,6 +43,7 @@ async def run_relay(browser, configs, key, duration, history='', first=True, fir
     active = first_host
     spoken = ['', '']
     output_sound = [0.0, 0.0]
+    gains = [voice_gain(config) for config in configs]
     lock = asyncio.Lock()
     alive = True
 
@@ -174,7 +182,7 @@ async def run_relay(browser, configs, key, duration, history='', first=True, fir
             for i in range(2):
                 await send(i, 'session.thinking.append', json.dumps({'listener_followup': followup['text']}))
             await emit({'type': 'followup-delivered', **followup, 'host': index})
-        cue = floor_cue(turn, opening, bool(followup), wrap, introduction=first and turn == 2 and not followup)
+        cue = floor_cue(turn, opening, bool(followup), wrap, introduction=first and turn == 2)
         await emit({'type': 'floor', 'host': index})
         await send(index, 'session.instructions.append', 'ON AIR. Your microphone is open.')
         await send(index, 'session.commentary.append', cue)
@@ -217,9 +225,7 @@ async def run_relay(browser, configs, key, duration, history='', first=True, fir
                 del buffers[active][:len(chunk)]
                 frame = chunk.ljust(FRAME_BYTES, b'\x00')
                 values = array('h', frame)
-                # Auditioned pilot: Vesper was ~4 dB below Gleam. Balance both
-                # the listener mix and what the co-host hears, before limiting.
-                gain = 0.9 if active == 0 else 1.4
+                gain = gains[active]
                 values = array('h', (max(-32768, min(32767, round(v * gain))) for v in values))
                 frame = values.tobytes()
                 rms = math.sqrt(sum(v * v for v in values) / len(values)) / 32768

@@ -1,9 +1,9 @@
 # Ask the Hosts — private radio Preview pilot
 
 A typed question goes to an OpenAI Responses producer with web search. Only after a
-completed, sourced brief does the browser open **two GPT-Live sessions**:
-Mara (Gleam) and Eli (Vesper). They receive the same factual brief and separate
-angles. Their actual received audio is cross-routed through the private server relay; no script
+completed, sourced brief does the browser open **two GPT-Live sessions**. The
+original pair is Mara (Gleam) and Eli (Vesper); choose other hosts or voices before
+starting. They receive the same factual brief and separate angles shaped for the cast. Their actual received audio is cross-routed through the private server relay; no script
 or text-to-speech substitution supplies the co-host's words.
 
 **Current status:** the private Preview completed a real 90-second, two-host
@@ -57,6 +57,21 @@ The private pilot assumes a trusted owner: signed brief tickets can be reused
 within their expiry and there is no distributed concurrency/spend ledger. Do not
 open this app to a wider audience without durable server-side metering and
 single-use admission control. No Vercel protection settings are changed by code.
+
+## Pick your hosts
+
+Before starting, pick a personality and voice for each slot. Quinn asks focused
+follow-ups, Kit tests assumptions with dry humor, Riley looks for practical
+examples, and Sage connects details to a bigger story. The original Mara and Eli
+pair can be restored in one click. Voice and personality are independent. The pair
+is saved to this browser and fixed for the current episode, including planned audio
+relay segments; a network failure still stops the show instead of retrying.
+
+The producer and both hosts use the selected cast, and the server signs the
+selection with the research brief. Selecting, saving, or resetting hosts does not
+call OpenAI. The usual research and two native voice sessions start only when
+the show starts. Voice samples are not included; Test sound is the free
+connection/playback tone, not a sample of a host.
 
 ## Live show and cost controls
 
@@ -211,7 +226,7 @@ Up to eight follow-ups queue in order with visible delivery status. Pending requ
 survive a planned segment transition. Delivered does not prove the model answered well.
 
 Replays can be renamed and searched by title or original question. New recordings
-include exported transcript/research/usage notes; existing whole-blob recordings
+include their original cast and exported transcript/research/usage notes; existing whole-blob recordings
 remain readable after the IndexedDB upgrade. No new hosting or storage service is used.
 
 ### Editorial acceptance examples

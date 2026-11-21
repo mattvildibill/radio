@@ -8,7 +8,7 @@ import httpx
 from websockets.asyncio.client import connect
 
 INJECT=r'''
-window.testMessages=[];
+window.testMessages=[];window.testResearch=[];
 const NativeAudioContext=window.AudioContext;
 window.AudioContext=class extends NativeAudioContext {
  constructor(){super();window.testContext=this;this.forcedState=null;}
@@ -18,14 +18,22 @@ window.AudioContext=class extends NativeAudioContext {
 const nativeFetch=window.fetch;
 window.fetch=async(url,...args)=>{
  if(url==='/api/research'){
+  const request=JSON.parse(args[0].body); testResearch.push(request);
   testContext.forcedState='interrupted';testContext.onstatechange?.();
-  return new Response(JSON.stringify({brief:{title:'Local fixture',uncertainties:'Test',social_context:'Test'},sources:[],researched_at:new Date().toISOString(),ticket:'fake'}));
+  const roster=request.roster.map(host=>({...host,name:{mara:'Mara',eli:'Eli',skeptic:'Kit',tester:'Riley'}[host.persona]}));
+  return new Response(JSON.stringify({brief:{title:'Local fixture',uncertainties:'Test',social_context:'Test'},sources:[],roster,researched_at:new Date().toISOString(),ticket:'fake'}));
  }
  return nativeFetch(url,...args);
 };
 window.WebSocket=class {
  static OPEN=1;constructor(){this.readyState=1;setTimeout(()=>this.onopen?.(),0);}
- send(raw){const m=JSON.parse(raw);testMessages.push(m);if(m.type==='check')setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'check-ok'})}),0);else if(m.ticket)setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'ready'})}),0);else if(m.type==='stop')setTimeout(()=>{this.onmessage?.({data:JSON.stringify({type:'closed',finalized:true,reason:'stop'})});this.close();},0);}
+ incoming(event){if(this.readyState===1)this.onmessage?.({data:JSON.stringify(event)});}
+ send(raw){const m=JSON.parse(raw);testMessages.push(m);
+  if(m.type==='check')setTimeout(()=>this.incoming({type:'check-ok'}),0);
+  else if(m.ticket){window.showSocket=this;setTimeout(()=>this.incoming({type:'ready'}),0);}
+  else if(m.type==='followup')setTimeout(()=>this.incoming({type:'followup-delivered',id:m.id,text:m.text,host:1}),0);
+  else if(m.type==='stop')setTimeout(()=>this.incoming({type:'relay-closed',finalized:true,reason:'stop'}),0);
+ }
  close(){this.readyState=3;this.onclose?.({code:1000});}
 };
 '''
@@ -34,7 +42,7 @@ async def main():
   server=subprocess.Popen(['.venv/bin/uvicorn','tests.browser_fixture:fixture','--port','8124'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   browser=subprocess.Popen(['chromium','--headless','--no-sandbox','--remote-debugging-port=9224',f'--user-data-dir={profile}','about:blank'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   try:
-   async with httpx.AsyncClient() as client:
+   async with httpx.AsyncClient(trust_env=False) as client:
     for _ in range(400):
      try:
       tabs=(await client.get('http://127.0.0.1:9224/json')).json();await client.get('http://127.0.0.1:8124');break
@@ -58,9 +66,21 @@ async def main():
       await asyncio.sleep(.05)
      raise AssertionError((expr,await js("document.body.innerText")))
     await call('Page.enable')
+    await call('Emulation.setDeviceMetricsOverride',{'width':390,'height':844,'deviceScaleFactor':2,'mobile':True})
     await call('Page.addScriptToEvaluateOnNewDocument',{'source':INJECT})
     await call('Page.navigate',{'url':'http://127.0.0.1:8124/'})
-    await until("document.getElementById('test-sound')?.onclick && !document.getElementById('studio').hidden")
+    await until("!document.getElementById('host-studio').disabled && !document.getElementById('studio').hidden")
+    assert await js("document.documentElement.scrollWidth <= innerWidth && innerWidth===390")
+    assert await js("document.getElementById('persona-0').options.length===6 && document.getElementById('voice-0').options.length===6 && document.getElementById('persona-0').value==='mara'")
+    await js("""for(const [id,value] of Object.entries({'persona-0':'skeptic','voice-0':'vesper','persona-1':'tester','voice-1':'quartz'})){
+      const select=document.getElementById(id);select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));
+    }""")
+    assert await js("document.querySelector('#host-0 .host-name').textContent==='Kit'")
+    await call('Page.reload')
+    await until("!document.getElementById('host-studio').disabled && document.getElementById('persona-0').value==='skeptic'")
+    assert await js("document.getElementById('voice-1').value==='quartz'")
+    assert await js("testResearch.length===0")
+    print('PASS: 390px roster, six voices, independent controls and reload without research')
     await js("document.getElementById('test-sound').click()")
     await until("document.getElementById('audio-status').textContent.includes('Playing a short tone')")
     await until("!document.getElementById('test-sound').disabled && window.testContext?.state==='closed'")
@@ -72,7 +92,13 @@ async def main():
     print('PASS: interruption during research prevents opening host sessions')
     await js("document.getElementById('enable-audio').click()")
     await until("testMessages.some(x=>x.type==='go')")
-    print('PASS: fresh gesture resumes audio and starts mocked hosts')
+    assert await js("testResearch.length===1 && testResearch[0].roster[0].persona==='skeptic' && testResearch[0].roster[1].voice==='quartz' && document.getElementById('host-studio').disabled")
+    await js("document.getElementById('followup').value='Does that always work?';document.getElementById('send').click()")
+    await until("document.getElementById('followup-status').textContent.includes('Riley')")
+    await js("showSocket.incoming({type:'relay-closed',finalized:true,reason:'segment_complete',next_host:1})")
+    await until("testMessages.filter(x=>x.ticket).length===2")
+    assert await js("testMessages.filter(x=>x.ticket).every(x=>x.ticket==='fake') && testMessages.filter(x=>x.ticket)[1].history.includes('Does that always work?') && testResearch.length===1")
+    print('PASS: fresh gesture, stable cast + follow-up through rollover, one research call')
     await js("testContext.forcedState='interrupted';testContext.onstatechange()")
     await until("!document.getElementById('start').disabled")
     assert await js("testMessages.some(x=>x.type==='stop') && testContext.state==='interrupted'")
@@ -86,6 +112,9 @@ async def main():
     await until("!document.getElementById('start').disabled")
     assert await js("testMessages.filter(x=>x.ticket).length")==before
     print('PASS: stopping while awaiting audio opens no host sessions')
+    await js("document.getElementById('reset-hosts').click()")
+    assert await js("document.getElementById('persona-0').value==='mara' && document.getElementById('voice-1').value==='vesper'")
+    print('PASS: original Mara and Eli preset restores both personality and voice')
   finally:
    browser.terminate();server.terminate();browser.wait();server.wait()
 asyncio.run(main())

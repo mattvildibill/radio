@@ -1,11 +1,13 @@
 import {preferPlayback, enableAudio, audioInterrupted} from './audio-start.js';
 import {episodeMemory} from './episode-memory.js';
 import {AudioTimeline} from './audio-timeline.js';
+import {mountHostStudio} from './host-studio.js';
 import {duration, safeSource} from './controller.js';
 import * as library from './library.js';
 import {PILOT_QUESTION, PILOT_FOLLOWUP, REPORT_KEY, assessPilot, conversationMetrics} from './verification.js';
 const $ = id => document.getElementById(id);
-const names = ['Mara', 'Eli'];
+let names = ['Mara', 'Eli'];
+let hostStudio;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let testingSound = false;
 let show = null, run = null, recording = null, urls = [];
@@ -63,6 +65,13 @@ function log(type, data = {}) {
 }
 function fail(error) { $('error').textContent = error instanceof Error ? error.message : String(error); }
 function setStatus(text) { $('status').textContent = text; }
+function setRosterLabels(roster) {
+  names = roster.map(host => host.name);
+  channels.forEach((channel, index) => {
+    channel.querySelector('.host-name').textContent = names[index];
+    channel.querySelector('meter').setAttribute('aria-label', names[index] + ' audio level');
+  });
+}
 function setActiveHost(active = -1) {
   channels.forEach((channel, index) => {
     const speaking = index === active;
@@ -105,8 +114,8 @@ function renderResearch() {
     paragraph('Approach', `${plan.mode} · ${plan.listener_intent}`);
     paragraph('Opening idea', plan.opening);
     paragraph('Possible threads', plan.paths);
-    paragraph('Mara’s curiosity', plan.mara_interest);
-    paragraph('Eli’s curiosity', plan.eli_interest);
+    paragraph(names[0] + '’s curiosity', plan.host_1_interest || plan.mara_interest);
+    paragraph(names[1] + '’s curiosity', plan.host_2_interest || plan.eli_interest);
   }
   for (const evidence of show.brief.evidence || []) {
     const p = paragraph('Evidence', `${evidence.claim}\n${evidence.date_or_context}\nLimits: ${evidence.limits}`);
@@ -299,6 +308,9 @@ async function requireAudio(r) {
 }
 async function startShow(event, pilot = false) {
   event.preventDefault(); if (run || testingSound) return;
+  if (!hostStudio) { fail('Host choices did not load. Reload the studio before starting a show.'); return; }
+  const roster = hostStudio.selection();
+  if (!roster) { $('persona-1').reportValidity(); return; }
   fail(''); $('recording-status').textContent = ''; $('audio-status').textContent = '';
   if (!window.WebSocket || !window.AudioContext || !window.isSecureContext) {
     fail('This browser needs secure audio streaming and Web Audio on HTTPS. Try current Chrome or Safari.'); return;
@@ -308,7 +320,7 @@ async function startShow(event, pilot = false) {
   try { context = new AudioContext(); } catch (error) { fail(error); return; }
   const r = {context,
     stopping: false, limit: pilot ? 90 : 540, pilot, abort: new AbortController(), started: null};
-  run = r; show = null; notes = {events: [], transcripts: [], usage: [null, null]}; lastTranscript = null;
+  run = r; hostStudio.setLocked(true); show = null; notes = {events: [], transcripts: [], usage: [null, null]}; lastTranscript = null;
   setReplayAvailability();
   $('diagnostics').hidden = false;
   $('usage').textContent = '';
@@ -335,8 +347,9 @@ async function startShow(event, pilot = false) {
     await checkRelay();
     if (r.stopping) return;
     setStatus('Researching…');
-    show = await api('/api/research', {question: $('question').value.trim()}, {signal: r.abort.signal});
+    show = await api('/api/research', {question: $('question').value.trim(), roster}, {signal: r.abort.signal});
     if (r.stopping) return;
+    if (show.roster) setRosterLabels(show.roster);
     log('research-completed', {researched_at: show.researched_at, sources: show.sources.length}); renderResearch(); renderUsage();
     if (!await requireAudio(r)) return;
     setStatus('Connecting hosts…');
@@ -377,7 +390,7 @@ async function stopShow(message) {
       error: r.error || (message === 'The show has finished.' ? null : message || 'Pilot stopped early'), replay: {}};
     loadedPilot = false; savePilotReport(); $('pilot-check').open = true;
   }
-  run = null; setReplayAvailability();
+  run = null; hostStudio.setLocked(false); setReplayAvailability();
   $('test-sound').disabled = false; $('start').disabled = false; $('run-pilot').disabled = false; $('question').disabled = false;
 }
 function blobLink(blob, filename, title, collection = urls) {
@@ -407,7 +420,7 @@ async function changeRecording() {
     const recorder = new MediaRecorder(run.capture.stream, {mimeType, audioBitsPerSecond: 64000});
     const record = {id: crypto.randomUUID(), title: show.brief.title, question: show.question, createdAt: new Date().toISOString(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, sources: show.sources, researchedAt: show.researched_at,
-      duration: 0, complete: false, mimeType};
+      roster: show.roster, duration: 0, complete: false, mimeType};
     const state = {recorder, record, chunks: [], started: Date.now(), writes: Promise.resolve()};
     await library.begin(record);
     if (run !== ownerRun || ownerRun.stopping) { await library.remove(record.id); return; }
@@ -481,6 +494,10 @@ async function renderLibrary() {
       const date = document.createElement('time'); date.dateTime = record.createdAt;
       date.textContent = new Date(record.createdAt).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'});
       meta.append(date, ` · ${duration(record.duration)}${record.complete ? '' : ' · Interrupted'}`);
+      if (Array.isArray(record.roster) && record.roster.length === 2) {
+        const cast = record.roster.map(host => `${host.name} (${host.voice})`).join(' + ');
+        meta.append(' · ' + cast);
+      }
       const audio = document.createElement('audio'); audio.controls = true; audio.preload = 'none';
       audio.src = URL.createObjectURL(record.audio);
       const rowUrls = [audio.src];
@@ -567,6 +584,19 @@ async function init() {
     if (retryFocused) $('retry-access').focus();
   }
   if (status.unlocked) {
+    if (!hostStudio) {
+      try {
+        hostStudio = await mountHostStudio($('host-studio'), {
+          fetchCatalog: async () => {
+            const response = await fetch('/assets/host-catalog.json');
+            if (!response.ok) throw new Error('Host choices failed to load.');
+            return response.json();
+          },
+          storage: () => localStorage, onRoster: setRosterLabels,
+        });
+        hostStudio.setLocked(false);
+      } catch { fail('Host choices didn’t load. Reload the studio before starting a show.'); }
+    }
     if (retryFocused) $('studio-heading').focus();
     await renderLibrary(); renderPilot();
     if (loadedPilot && pilotReport?.recordingId) {

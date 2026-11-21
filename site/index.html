@@ -38,6 +38,33 @@
         <form id="question-form">
           <label for="question">Your question</label>
           <textarea id="question" rows="3" maxlength="1200" minlength="3" required></textarea>
+          <fieldset id="host-studio" class="host-studio" disabled>
+            <legend>Pick your hosts</legend>
+            <p id="host-studio-help" class="cast-help">Choose how each host thinks and how they sound. Your pair is saved in this browser.</p>
+            <div class="cast-grid">
+              <div class="cast-card">
+                <h2>Host 1</h2>
+                <label for="persona-0">Personality</label>
+                <select id="persona-0" aria-describedby="cast-description-0"></select>
+                <p id="cast-description-0" class="cast-description"></p>
+                <label for="voice-0">Voice</label>
+                <select id="voice-0"></select>
+              </div>
+              <div class="cast-card">
+                <h2>Host 2</h2>
+                <label for="persona-1">Personality</label>
+                <select id="persona-1" aria-describedby="cast-description-1 host-choice-error"></select>
+                <p id="cast-description-1" class="cast-description"></p>
+                <label for="voice-1">Voice</label>
+                <select id="voice-1"></select>
+              </div>
+            </div>
+            <p id="host-choice-error" class="notice error" role="status"></p>
+            <div class="cast-footer">
+              <button id="reset-hosts" class="text-button" type="button">Use original Mara &amp; Eli</button>
+              <p class="cast-help">Voice samples aren’t available yet. Test sound plays a free tone, not a host sample.</p>
+            </div>
+          </fieldset>
           <div class="start-row">
             <button id="start" class="button start-button" type="submit"><span class="play-mark" aria-hidden="true"></span> Start show</button>
             <span class="show-format">9 min · AI voices</span>

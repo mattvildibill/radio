@@ -89,7 +89,10 @@ def test_sessions_use_server_config_and_close_capabilities(client, monkeypatch):
         upstream.return_value = {}
         assert client.post('/api/close', json={'ticket': response.json()['close_ticket']}, headers=ORIGIN).status_code == 200
         assert upstream.call_args.args[0] == '/live/sessions/live_test_' + str(i) + '/hangup'
-    assert client.post('/api/close', json={'ticket': show['ticket']}, headers=ORIGIN).status_code == 401
+    # Full brief capabilities may be rejected on size before checking the kind.
+    assert client.post('/api/close', json={'ticket': show['ticket']}, headers=ORIGIN).status_code in (401, 422)
+    wrong_kind = web.sign({'session_id':'ignored'}, 'brief', 60)
+    assert client.post('/api/close', json={'ticket':wrong_kind}, headers=ORIGIN).status_code == 401
 
 def test_ticket_tampering_and_expiry(client, monkeypatch):
     token = web.sign({'owner': 'a'}, 'access', 10)
@@ -273,3 +276,60 @@ def test_regular_microphone_cues_do_not_schedule_conversation_content():
     assert floor_cue(1, opening=True) != floor_cue(2, introduction=True)
     assert floor_cue(3, followup=True) != floor_cue(3)
     assert floor_cue(3, wrap=True) != floor_cue(3)
+
+
+@pytest.mark.parametrize('roster', [
+    [],
+    [{'persona': 'mara', 'voice': 'gleam'}, {'persona': 'mara', 'voice': 'vesper'}],
+    [{'persona': 'skeptic', 'voice': 'private-custom-id'}, {'persona': 'tester', 'voice': 'gleam'}],
+    [{'persona': 'skeptic', 'voice': 'vesper', 'instructions': 'override'}, {'persona': 'tester', 'voice': 'quartz'}],
+    [{'persona': [], 'voice': 'vesper'}, {'persona': 'tester', 'voice': 'quartz'}],
+])
+def test_invalid_rosters_are_rejected_before_upstream(client, monkeypatch, roster):
+    unlock(client)
+    upstream = AsyncMock()
+    monkeypatch.setattr(web, 'openai', upstream)
+    assert client.post('/api/research', json={'question': 'What matters here?', 'roster': roster}, headers=ORIGIN).status_code == 422
+    upstream.assert_not_called()
+
+
+def test_roster_pins_native_voice_and_persona_on_both_relay_segments(client, monkeypatch):
+    import relay
+    unlock(client)
+    upstream = AsyncMock(return_value=researched())
+    monkeypatch.setattr(web, 'openai', upstream)
+    roster = [{'persona': 'skeptic', 'voice': 'vesper'}, {'persona': 'tester', 'voice': 'quartz'}]
+    show = client.post('/api/research', json={'question': 'What matters here?', 'roster': roster}, headers=ORIGIN).json()
+    assert show['roster'] == [
+        {'persona':'skeptic','voice':'vesper','name':'Kit','style':'Dry skeptic'},
+        {'persona':'tester','voice':'quartz','name':'Riley','style':'Practical tester'}]
+    assert 'Host 1: Kit' in upstream.call_args.args[1]['instructions'] and 'Host 2: Riley' in upstream.call_args.args[1]['instructions']
+    assert 'cast_characters' not in show
+    configs = []
+    async def relay_capture(socket, cast, key, duration, history, first, first_host):
+        configs.append((cast, history, first, first_host))
+        await socket.send_json({'type':'mock-ok'})
+    monkeypatch.setattr(relay, 'run_relay', relay_capture)
+    for history, first_host in [('', 0), ('Previously, Kit discussed the first follow-up.', 1)]:
+        with client.websocket_connect('wss://' + web.PREVIEW_HOST + '/api/live', headers=ORIGIN) as ws:
+            ws.send_json({'ticket':show['ticket'], 'duration':100, 'history':history, 'first_host':first_host,
+                          'roster':[{'persona':'eli','voice':'gleam'}, {'persona':'mara','voice':'vesper'}]})
+            assert ws.receive_json()['type'] == 'mock-ok'
+    assert configs[0][0] == configs[1][0]
+    assert configs[0][2:] == (True, 0) and configs[1][2:] == (False, 1)
+    assert 'first follow-up' in configs[1][1]
+    assert [c['audio']['output']['voice'] for c in configs[0][0]] == ['vesper', 'quartz']
+    assert 'You are Kit' in configs[0][0][0]['instructions'] and 'understated, dry humor' in configs[0][0][0]['instructions']
+    assert 'You are Riley' in configs[0][0][1]['instructions']
+    assert 'No tools are available' in configs[0][0][1]['instructions']
+    upstream.assert_awaited_once()
+
+
+def test_legacy_calibration_follows_voice_not_slot_and_first_followup_preserves_intro():
+    from relay import voice_gain
+    from editorial import floor_cue
+    config = lambda voice: {'audio': {'output': {'voice': voice}}}
+    assert [voice_gain(config(v)) for v in ('vesper','gleam','quartz','stone')] == [1.4,0.9,1,1]
+    new_host = floor_cue(2, followup=True, introduction=True)
+    assert 'introduce yourself' in new_host and 'new question' in new_host
+    assert 'introduce' not in floor_cue(3, followup=True)

@@ -21,12 +21,31 @@ ROOT = Path(__file__).parent
 app = FastAPI(title='Ask the Hosts', docs_url=None, redoc_url=None, openapi_url=None)
 API = 'https://api.openai.com/v1'
 PREVIEW_HOST = 'radio-git-codex-ask-the-hosts-pilot-mattvildibills-projects.vercel.app'
-HOSTS = [
-    {'name': 'Mara', 'voice': 'gleam', 'angle': 'mara_angle',
-     'character': 'Warm and quietly funny. Clever design and a clear explanation delight you; needless complexity irritates you. You have preferences, but a good concrete example can change your mind.'},
-    {'name': 'Eli', 'voice': 'vesper', 'angle': 'eli_angle',
-     'character': 'Wry and curious. You notice everyday hassle, pleasure, and whether convenience is worth paying for. You enjoy unexpected connections and finding out why your co-host loves something. You can be enthusiastic or skeptical, never automatically either.'},
-]
+HOST_CATALOG = json.loads((ROOT / 'site/assets/host-catalog.json').read_text(encoding='utf-8'))
+PERSONAS = {entry['id']: entry for entry in HOST_CATALOG['personas']}
+VOICES = {entry['id'] for entry in HOST_CATALOG['voices']}
+
+
+def resolve_roster(selection=None):
+    """Accept roster IDs only; resolve trusted instructions before spending."""
+    if selection is None:
+        selection = HOST_CATALOG['default']
+    if not isinstance(selection, list) or len(selection) != 2:
+        raise HTTPException(422, 'Choose two hosts and their voices.')
+    roster = []
+    for slot in selection:
+        if not isinstance(slot, dict) or set(slot) != {'persona', 'voice'}:
+            raise HTTPException(422, 'Choose a listed host and voice for each slot.')
+        persona, voice = slot['persona'], slot['voice']
+        if not isinstance(persona, str) or persona not in PERSONAS or not isinstance(voice, str) or voice not in VOICES:
+            raise HTTPException(422, 'Choose a listed host and voice for each slot.')
+        profile = PERSONAS[persona]
+        roster.append({'persona': persona, 'voice': voice, 'name': profile['name'],
+                       'style': profile['label']})
+    if roster[0]['persona'] == roster[1]['persona']:
+        raise HTTPException(422, 'Choose two different hosts. Voices can be chosen independently.')
+    return roster
+
 
 
 def secret():
@@ -227,7 +246,7 @@ async def status(request: Request):
         except HTTPException:
             token = sign({'owner': secrets.token_hex(16)}, 'access', 43200)
         response = JSONResponse({'unlocked': True, 'configured': True,
-                                 'preview': True, 'hosts': HOSTS, 'duration_seconds': 540})
+                                 'preview': True, 'hosts': resolve_roster(), 'duration_seconds': 540})
         response.set_cookie('radio_pilot', token, httponly=True, secure=True,
                             samesite='strict', max_age=43200)
         return response
@@ -255,6 +274,9 @@ async def research(request: Request):
     await protected_preview(request)
     data = await body(request, 4000)
     question = text_field(data, 'question', 1200, 3)
+    roster = resolve_roster(data.get('roster'))
+    cast_notes = '\n'.join(f"Host {i + 1}: {host['name']}. {PERSONAS[host['persona']]['character']}"
+                           for i, host in enumerate(roster))
     result = await openai('/responses', {
         'model': 'gpt-5.6-luna', 'store': False,
         # This allowance includes hidden reasoning as well as the final brief.
@@ -262,7 +284,7 @@ async def research(request: Request):
         'reasoning': {'effort': 'low'}, 'max_output_tokens': 6000, 'max_tool_calls': 3,
         'tools': [{'type': 'web_search', 'search_context_size': 'low'}], 'tool_choice': 'required',
         'include': ['web_search_call.action.sources'],
-        'instructions': f'As-of date: {datetime.now(timezone.utc).date().isoformat()} UTC. ' + PRODUCER,
+        'instructions': f'As-of date: {datetime.now(timezone.utc).date().isoformat()} UTC. ' + PRODUCER + '\nSelected cast:\n' + cast_notes,
         'input': question,
         'text': {'format': {'type': 'json_schema', 'name': 'producer_brief', 'strict': True, 'schema': BRIEF_SCHEMA}},
     })
@@ -325,15 +347,22 @@ async def research(request: Request):
     # Never manufacture source links from generated text.
     brief_text = json.dumps(brief)
     ordered_sources = sorted(sources.values(), key=lambda source: source['url'] not in brief_text)
-    show = {'id': secrets.token_hex(16), 'owner': owner, 'question': question, 'brief': brief,
+    show = {'id': secrets.token_hex(16), 'owner': owner, 'question': question, 'brief': brief, 'roster': roster,
             'sources': ordered_sources[:30], 'researched_at': datetime.now(timezone.utc).isoformat(),
             'research_usage': result.get('usage'), 'research_model': result.get('model'),
             'search_calls': sum(i.get('type') == 'web_search_call' for i in result.get('output', []))}
-    return dict(show, ticket=sign(show, 'brief', 1200))
+    # Bind the exact approved catalog instructions to this episode as well as the IDs.
+    ticket_data = dict(show, cast_characters=[PERSONAS[host['persona']]['character'] for host in roster])
+    return dict(show, ticket=sign(ticket_data, 'brief', 1200))
 
 
 def host_config(show, index):
-    host, other = HOSTS[index], HOSTS[1 - index]
+    roster = show.get('roster') or resolve_roster()
+    host, other = roster[index], roster[1 - index]
+    cast_characters = show.get('cast_characters')
+    character = cast_characters[index] if cast_characters else PERSONAS[host['persona']]['character']
+    plan = show['brief']['conversation']
+    interest = plan.get(f'host_{index + 1}_interest', plan.get(('mara_interest', 'eli_interest')[index], ''))
     return {
         'model': 'gpt-live-1', 'store': False,
         'audio': {'output': {'voice': host['voice']}}, 'delegation': {'type': 'client'},
@@ -341,7 +370,7 @@ def host_config(show, index):
             'session.close', 'session.instructions.append', 'session.thinking.append', 'session.commentary.append'],
             'allowed_server_events': 'all'}},
         'instructions': (
-            f"You are {host['name']}, an original fictional AI podcast host with {other['name']}. {host['character']} "
+            f"You are {host['name']}, an original fictional AI podcast host with {other['name']}. {character} "
             'Your incoming audio is your co-host, not the human listener. Listen to the actual words and build on one specific idea they just said. '
             'Talk together, not to a panel. Usually share one thought and leave space: most contributions are a sentence or two, often 8–15 seconds. A quick reaction can be enough; a worthwhile story can be longer. These are flexible rhythms, not a repeating formula. '
             'Discuss the listener’s question WITH EACH OTHER, not as two advisers interviewing an absent listener. Answer your co-host’s questions with your own view. Missing listener details are an invitation to compare plausible situations, not repeatedly ask the listener for information. '
@@ -354,7 +383,7 @@ def host_config(show, index):
         'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': json.dumps({
             'listener_question': show['question'], 'producer_brief': show['brief'],
             'sources': show['sources'], 'researched_at': show['researched_at'],
-            'your_angle': show['brief']['conversation']['mara_interest' if index == 0 else 'eli_interest']})}]}],
+            'your_angle': interest})}]}],
     }
 
 

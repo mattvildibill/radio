@@ -2,9 +2,9 @@
 MODES = ['taste', 'news', 'explainer', 'advice', 'speculation', 'mixed']
 PLAN_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': {
     'mode': {'type': 'string', 'enum': MODES},
-    **{k: {'type': 'string', 'minLength': 1} for k in ['listener_intent', 'tone', 'opening', 'paths', 'mara_interest', 'eli_interest']}},
-    'required': ['mode', 'listener_intent', 'tone', 'opening', 'paths', 'mara_interest', 'eli_interest']}
-for _field, _limit in {'opening':180, 'paths':500, 'mara_interest':220, 'eli_interest':220}.items():
+    **{k: {'type': 'string', 'minLength': 1} for k in ['listener_intent', 'tone', 'opening', 'paths', 'host_1_interest', 'host_2_interest']}},
+    'required': ['mode', 'listener_intent', 'tone', 'opening', 'paths', 'host_1_interest', 'host_2_interest']}
+for _field, _limit in {'opening':180, 'paths':500, 'host_1_interest':220, 'host_2_interest':220}.items():
     PLAN_SCHEMA['properties'][_field]['maxLength'] = _limit
 EVIDENCE_SCHEMA = {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False,
     'properties': {k: {'type': 'string', 'minLength': 1} for k in ['claim', 'source_url', 'date_or_context', 'limits']},
@@ -32,11 +32,9 @@ paths contains at most three short optional questions, not advice paragraphs or 
 These questions must explore genuinely different aspects, not reword the same concern.
 Include a concrete relatable example and something that could change a first impression.
 The hosts may follow none of the paths if their conversation finds something more interesting.
-mara_interest and eli_interest each contain one short curiosity, not assigned conclusions.
-Mara appreciates clever design and clear explanations but dislikes pointless complexity.
-Eli notices everyday hassle, pleasure and whether convenience is worth paying for.
-Preserve these interests without assigning permanent opposing positions. Both can agree or change
-minds. For advice, identify missing personal context and two realistic circumstances to compare;
+host_1_interest and host_2_interest each contain one short curiosity, not assigned conclusions.
+Use the selected cast descriptions for these angles without assigning permanent
+opposing positions. Both can agree or change minds. For advice, identify missing personal context and two realistic circumstances to compare;
 do not assume facts about the listener. Keep evidence separate from editorial suggestions.
 Keep the full brief under 650 words and use at most three web calls. Supply at least
 four evidence entries where available, with exact returned URLs. Every concrete fact,
@@ -51,7 +49,9 @@ OPENING = 'ON AIR. Introduce only yourself as an AI host and offer one short ope
 
 def floor_cue(turn, opening=False, followup=False, wrap=False, introduction=False):
     if opening: return OPENING
-    if introduction: return 'ON AIR. Briefly introduce yourself by name, then respond to what you just heard. Leave room for the conversation to develop.'
+    if introduction:
+        next_line = 'Address the listener’s new question in context.' if followup else 'Respond to the specific point you just heard.'
+        return f'ON AIR. Briefly introduce yourself by name, then continue. {next_line} Leave room for your co-host.'
     if followup: return 'ON AIR. The listener has added a question. Respond in the context of this conversation.'
     if wrap: return 'ON AIR. The show is ending soon. Let this conversation reach a natural close.'
     return 'ON AIR. Your co-host has finished; the microphone is yours.'
